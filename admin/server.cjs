@@ -4,7 +4,7 @@ const {readFileSync}=require('node:fs');
 const {join}=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
 const {randomBytes,createHash,timingSafeEqual}=require('node:crypto');
-const {orders}=require('./orders.cjs');
+const {orders,validDate,validSlot}=require('./orders.cjs');
 const {ADMIN_PASSWORD,SHOP_ORIGIN,ADMIN_ORIGIN,DB_PATH,PORT=3000,NODE_ENV}=process.env;
 const prod=NODE_ENV==='production';
 if(!ADMIN_PASSWORD||ADMIN_PASSWORD.length<16||!SHOP_ORIGIN||!ADMIN_ORIGIN||!DB_PATH)
@@ -20,6 +20,9 @@ function file(url,path,type){
 file('/','index.tmpl','text/html; charset=utf-8');
 file('/admin.css','admin.css','text/css; charset=utf-8');
 file('/admin.js','admin.js','text/javascript; charset=utf-8');
+file('/booking.js','../booking.js','text/javascript; charset=utf-8');
+file('/seating.js','../seating.js','text/javascript; charset=utf-8');
+file('/seating.css','../seating.css','text/css; charset=utf-8');
 file('/logo.svg','../logo.svg','image/svg+xml');
 file('/favicon.svg','../favicon.svg','image/svg+xml');
 file('/hero.webp','../assets/hero.webp','image/webp');
@@ -99,19 +102,29 @@ async function serve(req,res){
   }
   const ip=prod?(req.headers['x-real-ip']||req.headers['x-forwarded-for']?.split(',').at(-1).trim()||req.socket.remoteAddress):req.socket.remoteAddress;
   const asJson=req.headers['content-type']?.split(';')[0].trim()==='application/json';
-  if(path==='/api/requests'){
-    if(origin!==SHOP_ORIGIN)return send(403);
+  if(path==='/api/requests'||path==='/api/availability'){
+    const availability=path==='/api/availability';
     res.setHeader('Vary','Origin');
+    if(origin!==SHOP_ORIGIN)return send(403);
     res.setHeader('Access-Control-Allow-Origin',SHOP_ORIGIN);
-    res.setHeader('Access-Control-Allow-Methods','POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods',availability?'GET, OPTIONS':'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers','Content-Type');
     res.setHeader('Access-Control-Max-Age','600');
     if(method==='OPTIONS')return send(204);
+    if(availability){
+      if(method!=='GET')return send(405);
+      if(limited('availability:'+ip,120,60)||limited('availability',2400,60))return send(429);
+      const params=new URLSearchParams(req.url.slice(path.length));
+      const date=params.get('date'), time=params.get('time');
+      if(params.size!==2||!validSlot(date,time))return send(422);
+      return send(200,api.availability(date,time));
+    }
     if(method!=='POST'||!asJson)return send(400);
     if(limited('post:'+ip,30,600)||limited('all',300,60))return send(429);
     const body=await json(req,196608).catch(()=>null);
     if(!body)return send(400);
     const result=api.submit(body);
+    if(result==='seat_busy')return send(409,{code:result});
     if(result===201)broadcast('new');
     return send(result,result<300?{id:body.id}:{});
   }
@@ -150,10 +163,17 @@ async function serve(req,res){
     if(!filters)return send(400);
     return send(200,api.list(new URLSearchParams(filters)));
   }
+  if(method==='POST' && path==='/api/seating'){
+    const body=await json(req,512).catch(()=>null);
+    if(!body)return send(400);
+    if(!validDate(body.date))return send(422);
+    return send(200,api.seating(body.date));
+  }
   const match=path.match(/^\/api\/orders\/([A-F0-9]{14})$/);
   if(method==='PATCH' && match){
     const body=await json(req,512).catch(()=>null);
     const result=body?api.change(match[1],body):400;
+    if(result==='seat_busy')return send(409,{code:result});
     if(result===200)broadcast('changed');
     return send(result);
   }

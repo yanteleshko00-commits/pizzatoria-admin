@@ -78,7 +78,8 @@ test('admin session, live order events, retries and filtered inbox',{timeout:150
   assert.deepEqual(await (await submit(booking,201)).json(),{id:booking.id});
   assert.equal((await feed.next()).value,'data: new');
   await submit(booking,200);
-  await submit({...booking,guests:3},409);
+  assert.deepEqual(await (await submit({...booking,guests:3},409)).json(),{});
+  assert.deepEqual(await (await submit({...booking,id:'B0B1C2D3E4F506'},409)).json(),{code:'seat_busy'});
   const inbox=await search({q:'ТЕСТОВЫЙ'});
   assert.equal(inbox.pending,1);
   assert.deepEqual(inbox.orders.map(o=>o.id),[booking.id]);
@@ -89,7 +90,7 @@ test('admin session, live order events, retries and filtered inbox',{timeout:150
   // No extra new event from either retry should precede this update.
   assert.equal((await feed.next()).value,'data: changed');
   assert.equal((await search({})).pending,0);
-  await submit({...booking,id:'B0B1C2D3E4F506',name:'Другой гость'},201);
+  await submit({...booking,id:'B0B1C2D3E4F506',name:'Другой гость',seat:'window'},201);
   assert.equal((await feed.next()).value,'data: new');
   const filtered=await search({q:'тестовый',status:'confirmed'});
   assert.equal(filtered.counts.new,0);
@@ -102,4 +103,78 @@ test('admin session, live order events, retries and filtered inbox',{timeout:150
   assert.equal((await feed.next()).done,true);
   await request('/api/events',401);
   await request('/api/orders/search',401,{body:{}});
+});
+
+test('public availability, competing requests and authenticated seating changes',{timeout:15000},async t=>{
+  const signal=AbortSignal.any([t.signal,AbortSignal.timeout(10000)]);
+  const {admin,shop,password}=await startServer(t,signal);
+  const date=simferopol(Date.now()+86400000).date;
+  const visit={kind:'visit',date,time:'11:15',seat:'window',guests:3,chair:true,
+    food:[{key:'Пицца|Пепперони',price:580,count:2}],total:1160,
+    name:'Тестовый гость',phone:'+70000000000',note:'Без лука',consent:true};
+  const path='/api/availability?date='+date+'&time=11%3A15';
+  const check=(url=path,origin=shop,method='GET')=>fetch(admin+url,{method,headers:{origin},signal});
+  let cookie='';
+  function post(url,body,origin=admin,method='POST'){
+    const headers={origin,'content-type':'application/json'};
+    if(cookie && origin===admin)headers.cookie=cookie;
+    return fetch(admin+url,{method,headers,body:JSON.stringify(body),signal});
+  }
+  const seat=()=>post('/api/seating',{date});
+  const submit=id=>post('/api/requests',{...visit,id},shop);
+  const change=(id,status,revision)=>post('/api/orders/'+id,{status,revision},admin,'PATCH');
+
+  for(const file of ['/booking.js','/seating.js','/seating.css']){
+    const res=await check(file,admin);
+    assert.equal(res.status,200);
+    assert.match(res.headers.get('content-type'),file.endsWith('.js')?/javascript/:/css/);
+    assert.doesNotMatch(res.headers.get('content-security-policy'),/unsafe-inline/);
+  }
+  const preflight=await check(path,shop,'OPTIONS');
+  assert.equal(preflight.status,204);
+  assert.equal(preflight.headers.get('access-control-allow-methods'),'GET, OPTIONS');
+  assert.equal((await check(path,admin)).status,403);
+  assert.equal((await fetch(admin+path,{signal})).status,403);
+  for(const query of ['date=2099-02-29&time=11:15','date=2000-01-01&time=11:15',
+    'date='+date,'date='+date+'&time=11:14','date='+date+'&time=23:00',
+    'date='+date+'&time=11:15&time=11:30']){
+    assert.equal((await check('/api/availability?'+query)).status,422);
+  }
+  assert.deepEqual(await (await check()).json(),{busy:[]});
+  const ids=['A0000000000001','A0000000000002'];
+  const attempts=await Promise.all(ids.map(submit));
+  assert.deepEqual(attempts.map(r=>r.status).sort(),[201,409]);
+  const accepted=attempts.findIndex(r=>r.status===201);
+  const winner=ids[accepted], loser=ids[1-accepted];
+  assert.deepEqual(await attempts[1-accepted].json(),{code:'seat_busy'});
+  const occupied=await check();
+  assert.equal(occupied.status,200);
+  assert.equal(occupied.headers.get('access-control-allow-origin'),shop);
+  assert.equal(occupied.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await occupied.json(),{busy:[visit.seat]});
+  assert.equal((await seat()).status,401);
+  assert.equal((await post('/api/seating',{date},shop)).status,403);
+  const login=await post('/api/login',{password});
+  cookie=login.headers.get('set-cookie').split(';')[0];
+  assert.equal((await post('/api/seating',{date:'2025-02-29'})).status,422);
+  const report=await (await seat()).json();
+  assert.equal(report.orders.length,1);
+  const saved=report.orders[0];
+  for(const field of ['date','time','seat','guests','phone','name','note','chair','total']){
+    assert.equal(saved[field],visit[field]);
+  }
+  assert.equal(saved.id,winner);
+  assert.equal(saved.status,'new');
+  assert.equal(saved.food[0].count,2);
+  assert.equal((await change(winner,'cancelled',1)).status,200);
+  assert.deepEqual(await (await check()).json(),{busy:[]});
+  assert.equal((await submit(loser)).status,201);
+  const conflict=await change(winner,'confirmed',2);
+  assert.equal(conflict.status,409);
+  assert.deepEqual(await conflict.json(),{code:'seat_busy'});
+  const stale=await change(winner,'confirmed',1);
+  assert.equal(stale.status,409);
+  assert.deepEqual(await stale.json(),{});
+  assert.equal((await post('/api/logout',{})).status,200);
+  assert.equal((await seat()).status,401);
 });
