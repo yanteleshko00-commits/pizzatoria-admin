@@ -8,6 +8,9 @@
   <title>Заказы · Pizzatoria</title>
   <link rel="icon" href="/favicon.svg">
   <link rel="stylesheet" href="/admin.css">
+  <link rel="stylesheet" href="/seating.css">
+  <script defer src="/booking.js"></script>
+  <script defer src="/seating.js"></script>
   <script defer src="/admin.js"></script>
 </head>
 <body>
@@ -27,6 +30,8 @@
   <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></symbol>
   <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
   <symbol id="pin" viewBox="0 0 24 24"><path d="M20 10c0 5.3-8 12-8 12S4 15.3 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.9"/></symbol>
+  <symbol id="floor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 11h7V3m6 0v7m5 5h-8v6"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 </defs></svg>
 <main id="login">
   <section class="left">
@@ -51,19 +56,55 @@
 <main id="dashboard" hidden>
   <header><div class="wrap row">
     <img class="brand" src="/logo.svg" alt="Pizzatoria · family cafe">
-    <span class="caption">Панель кафе</span>
+    <div class="switch" id="views" role="group" aria-label="Раздел панели">
+      <button id="showPlan" aria-controls="floorPanel" aria-pressed="true"><svg><use href="#floor"/></svg>Посадка</button>
+      <button id="showOrders" aria-controls="orderPanel" aria-pressed="false"><svg><use href="#receipt"/></svg>Заказы</button>
+    </div>
     <button id="sound" aria-label="Звук новых заказов" title="Включить звук новых заказов" aria-pressed="false"><svg><use href="#quiet"/></svg><span>Звук выключен</span></button>
     <button id="logout" aria-label="Выйти"><svg><use href="#exit"/></svg><span>Выйти</span></button>
   </div></header>
   <section class="wrap board">
     <div class="row title">
-      <h1>Заказы</h1>
+      <h1 id="pageTitle">План посадки</h1>
       <div class="row sync">
         <span id="sync">Загрузка…</span>
         <button id="refresh" class="icon" aria-label="Обновить заказы" title="Обновить заказы"><svg><use href="#reload"/></svg></button>
       </div>
     </div>
     <button id="inbox" hidden><svg><use href="#bell"/></svg><span></span><svg><use href="#arrow"/></svg></button>
+    <div id="error" class="error" role="alert"></div>
+    <div id="notice" role="status"></div>
+    <div id="floorPanel">
+      <div class="plan-controls">
+        <div class="switch" id="zones" role="group" aria-label="Зона кафе">
+          <button data-zone="Зал" aria-pressed="true">Зал</button>
+          <button data-zone="Веранда" aria-pressed="false">Веранда</button>
+        </div>
+        <input id="floorDay" type="date" aria-label="Дата посадки" min="0001-01-01" max="9999-12-31" required>
+        <select id="floorTime" aria-label="Начало визита"></select>
+        <button id="follow" aria-pressed="true"><svg><use href="#clock"/></svg><span>Сейчас</span></button>
+      </div>
+      <div id="planStatus" role="status"></div>
+      <div id="floorLayout" hidden>
+        <section aria-label="Схема столиков">
+          <div class="plan-caption row"><strong id="period"></strong><span id="available"></span></div>
+          <div id="floorMap"></div>
+          <p class="plan-hint">Выберите столик на плане, чтобы увидеть его брони на это время.</p>
+        </section>
+        <div>
+          <div id="currentTable" aria-live="polite"></div>
+          <section id="schedule" aria-labelledby="scheduleTitle">
+            <div class="schedule-head">
+              <div class="row"><h3 id="scheduleTitle">Брони за день</h3><span id="visitCount"></span></div>
+              <div id="totals"></div>
+            </div>
+            <div id="dayVisits"></div>
+          </section>
+        </div>
+      </div>
+      <footer>Время Симферополя · На плане показаны новые и подтверждённые заявки, которые пересекаются с выбранным интервалом.</footer>
+    </div>
+    <div id="orderPanel" hidden>
     <nav id="tabs" aria-label="Статус заказа"></nav>
     <div class="filters">
       <div class="field"><svg><use href="#search"/></svg><input id="q" type="search" maxlength="80" autocomplete="off" aria-label="Поиск" placeholder="Имя, телефон или номер"></div>
@@ -71,14 +112,13 @@
       <input id="date" type="date" aria-label="Дата визита или выдачи">
       <button id="today">Сегодня</button><button id="tomorrow">Завтра</button><button id="reset">Сбросить</button>
     </div>
-    <div id="error" class="error" role="alert"></div>
-    <div id="notice" role="status"></div>
     <div class="list">
       <div class="grid labels"><span>Визит / выдача</span><span>Гость</span><span>Заказ</span><span>Сумма</span><span>Статус</span></div>
       <div id="rows"></div>
     </div>
     <div id="pager" hidden><button id="prev">Назад</button><span id="counter"></span><button id="next">Далее</button></div>
     <footer>Сначала последние поступления · Время Симферополя</footer>
+    </div>
   </section>
 </main>
 <dialog aria-labelledby="detailTitle">

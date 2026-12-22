@@ -63,12 +63,16 @@ header{border-bottom:1px solid var(--line)}
 .wrap{width:min(1216px,90%);margin:auto}
 .row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 header .row{height:92px;justify-content:start}
-.caption{margin-left:14px;padding-left:22px;border-left:1px solid var(--line);font-size:16px;font-weight:600}
+.switch{display:flex;align-items:center;padding:4px;gap:3px;background:var(--tint);border-radius:28px}
+.switch button{min-height:40px;padding:8px 20px;font-size:15px;color:var(--muted)}
+.switch [aria-pressed=true]{color:var(--ink);background:white;box-shadow:0 1px 5px #3423121a}
+.switch [aria-pressed=true] svg{color:var(--red)}
+#views{margin-left:clamp(8px,2.4vw,36px)}
 #sound,#logout{font-size:14px}
 #sound{margin-left:auto;color:var(--muted)}
 #sound[aria-pressed=true]{color:var(--red)}
 #logout,#refresh{border:1px solid var(--line)}
-.title{margin:36px 0 26px}
+.title{margin:24px 0}
 #sync{display:inline-flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums}
 #sync:before,.badge:before{width:7px;height:7px;border-radius:50%;background:currentColor;content:""}
 #sync.live:before{background:#28865e;box-shadow:0 0 0 4px #28865e15}
@@ -113,6 +117,44 @@ button.grid:focus-visible{outline-offset:-3px}
 .empty p{margin:12px auto 0;max-width:380px}
 #pager{display:flex;justify-content:center;align-items:center;gap:12px;margin-top:20px}
 
+/* Seating */
+.plan-controls{display:flex;align-items:center;gap:10px;margin-bottom:20px;scroll-margin-top:12px}
+#zones{margin-right:auto}
+#zones button{min-width:106px}
+#follow{height:44px;font-size:14px;border:1px solid var(--line)}
+#follow[aria-pressed=true]{background:var(--blush);border-color:#e4b7aa;color:var(--dark)}
+#planStatus:not(:empty){padding:40px 10px;text-align:center;color:var(--muted)}
+#floorLayout{display:grid;grid-template-columns:minmax(0,1.52fr) minmax(350px,1fr);gap:clamp(18px,2.6vw,36px);align-items:start}
+.plan-caption{flex-wrap:wrap;font-size:15px;margin-bottom:12px;gap:4px}
+#period{font-variant-numeric:tabular-nums}
+#available,.plan-hint,#totals{color:var(--muted);font-size:14px}
+.plan-hint{margin:14px 0 0;text-align:center}
+#floorLayout:has(#currentTable:not(:empty)) .plan-hint{display:none}
+#currentTable:not(:empty){border-radius:20px;overflow:hidden;border:1px solid #c2d6e7;background:white;margin-bottom:16px}
+#currentTable strong{display:block;padding:14px 20px;font-size:17px;color:#153a51;background:#e4eff8}
+#currentTable>small{display:block;color:#19624c;padding:14px 20px}
+#currentTable .visit-summary{padding:14px 20px;border-top:1px solid #dde7ef}
+#schedule{background:white;border:1px solid var(--line);border-radius:20px;overflow:hidden}
+.schedule-head{background:var(--tint);padding:18px 22px}
+#totals{margin-top:8px}
+#visitCount{display:inline-grid;place-items:center;min-width:30px;height:30px;border-radius:20px;background:white;font-size:15px;font-weight:700;padding-inline:8px}
+#dayVisits{max-height:min(65vh,610px);overflow:auto;scrollbar-width:thin}
+#dayVisits .empty{padding:clamp(40px,6vw,86px) 18px}
+#dayVisits .empty svg{margin-bottom:0}
+.visit-row{display:flex;align-items:center;border-top:1px solid var(--line);padding-right:12px}
+.visit-row .icon{border:1px solid var(--line);color:var(--dark)}
+.visit-summary{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;text-align:left;gap:6px 12px;padding:16px 14px 16px 22px;border-radius:0;color:var(--ink);font-size:16px}
+.visit-summary:hover{background:#fffaf4;color:var(--ink)}
+.visit-summary:focus-visible{outline-offset:-3px}
+.visit-summary b{font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.visit-summary small{display:block;font-weight:400;margin-top:2px}
+.visit-summary .badge,.visit-amount{justify-self:end}
+.visit-summary .confirmed{color:#a03928;background:#ffede7}
+.visit-amount{align-self:start;white-space:nowrap}
+.visit-name{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#locate{display:flex;gap:4px;color:var(--dark);padding:8px 0 2px;font-size:15px}
+#locate:hover{background:none;text-decoration:underline}
+
 /* Order details */
 dialog{background:var(--paper);color:inherit;max-height:92dvh;width:min(510px,94vw);overflow:auto;padding:0 28px 28px;border:none;border-radius:22px;overscroll-behavior:contain}
 dialog::backdrop{background:#211b1680;backdrop-filter:blur(4px)}
@@ -136,6 +178,10 @@ dialog select{width:100%}
   .type{gap:7px}
   .type svg{width:30px;height:30px;padding:6px}
   .left{padding:40px 8%}
+  .visit-row{padding-right:9px}
+  .visit-row .visit-summary{padding:14px 10px 14px 16px;gap:5px 8px;font-size:15px}
+  .visit-summary .badge{font-size:13px;padding:5px 9px}
+  .schedule-head{padding:16px}
 }
 @media(max-width:860px){
   .labels{display:none}
@@ -148,7 +194,10 @@ dialog select{width:100%}
   .grid .time{grid-area:time;align-self:center;text-align:right}
   .grid .sum{grid-area:sum}
   .grid>svg{display:none}
-  .caption{margin-left:5px;padding-left:15px}
+  .switch button{padding-inline:13px}
+  #views{margin-left:4px}
+  #floorLayout{grid-template-columns:100%}
+  #dayVisits{max-height:none}
 }
 @media(max-width:700px){
   #login{display:flex;flex-direction:column}
@@ -162,7 +211,16 @@ dialog select{width:100%}
   .wrap{width:91%}
   header .row{height:72px;gap:6px}
   header .brand{height:50px}
-  .caption{font-size:14px;margin:0 0 0 6px;padding-left:12px}
+  .switch button{font-size:14px;padding-inline:10px;gap:6px}
+  .plan-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 8px;margin-bottom:16px}
+  #zones{width:100%;max-width:234px}
+  #zones button{min-width:0;flex:1}
+  #follow{grid-area:1/2;font-size:13px;padding:8px;gap:6px}
+  #follow svg{width:17px}
+  #floorDay,#floorTime{width:100%}
+  #floorTime{padding-right:32px}
+  .plan-caption{font-size:14px}
+  #available{font-size:13px}
   #logout span,#sound span{display:none}
   #logout,#sound{padding:0;width:41px;height:41px}
   .title{margin:24px 0 20px}
@@ -185,10 +243,31 @@ dialog select{width:100%}
   #details .badge{white-space:nowrap;flex-shrink:0}
   #details h3{font-size:22px}
 }
+@media(max-width:520px){
+  header .row{height:auto;flex-wrap:wrap;padding:10px 0 12px}
+  #views{order:1;width:100%;margin:2px 0 0}
+  #views button{flex:1}
+  .title{margin:16px 0}
+  #pageTitle{font-size:clamp(26px,7vw,34px)}
+  #sync{max-width:80px}
+  #inbox{margin-bottom:16px;font-size:14px;padding:12px}
+  #currentTable strong,#currentTable>small,#currentTable .visit-summary{padding:12px 14px}
+  #currentTable strong{font-size:15px}
+  .visit-summary b{font-size:14px}
+  .visit-summary small{font-size:13px}
+  .visit-summary .badge{font-size:12px;padding:4px 7px;gap:5px}
+  #totals{font-size:13px}
+  .schedule-head h3{font-size:23px}
+}
 @media(max-width:370px){
-  .caption{font-size:12px;padding-left:8px}
   h1{font-size:32px}
-  #sync{max-width:95px}
+  #sync{max-width:72px}
+  #pageTitle{font-size:23px}
+  .plan-caption,#available{font-size:12px}
+  #zones button{padding-inline:6px;font-size:13px}
+  .visit-row .visit-summary{padding-inline:10px 6px;font-size:14px;gap:6px}
+  .visit-summary b,.visit-summary small{font-size:12px}
+  .visit-row .icon{width:36px;height:38px}
   button.grid{padding:14px 12px;gap:10px 6px}
   .grid small{font-size:13px}
   .grid .guest small{white-space:normal}

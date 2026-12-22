@@ -13,6 +13,12 @@ const visitDate=date=>date===data.today?'Сегодня':date===tomorrow()?'За
 const tabs={all:'Все',new:'Новые',confirmed:'Подтверждённые',done:'Завершённые',cancelled:'Отменённые'};
 const dialog=$('dialog');
 const badge=o=>'<span class="badge '+o.status+'">'+names[o.status]+'</span>';
+const tableName=o=>'Столик '+seats[o.seat].number;
+const floorDay=$('#floorDay'), floorTime=$('#floorTime');
+// All service hours, including earlier starts when reviewing past visits.
+const slots=hours('9999-12-31');
+for(const slot of slots)floorTime.add(new Option(slot,slot));
+let plan, zone='Зал', chosen='', follow=true, floorSeq=0, floorData=null;
 let status='all', page=1, selection, data, sequence=0, debounce;
 let stream, retryStreamAt=0, audio, noticeTimer, notified=0, inFlight=false;
 const originalTitle=document.title;
@@ -80,7 +86,10 @@ async function api(path,method='GET',payload){
     options.body=JSON.stringify(payload);
   }
   const response=await fetch('/api/'+path,options);
-  if(!response.ok)throw Object.assign(new Error(),{code:response.status});
+  if(!response.ok){
+    const body=response.status===409?await response.json().catch(()=>null):null;
+    throw Object.assign(new Error(),{code:response.status,reason:body?.code});
+  }
   return response.json();
 }
 function lock(){
@@ -98,6 +107,12 @@ function lock(){
   clearTimeout(debounce);
   dialog.close();
   data=selection=null;
+  clearPlan('');
+  $('#floorMap').replaceChildren();
+  plan=null;
+  chosen='';zone='Зал';follow=true;
+  floorDay.value='';
+  showView(true);
   status='all';page=1;
   $('#rows').replaceChildren();
   $('#details').replaceChildren();
@@ -131,13 +146,16 @@ $('#logout').onclick=async()=>{
   try{await api('logout','POST',{});lock()}
   catch{$('#error').textContent='Не удалось выйти. Проверьте сеть и повторите попытку.'}
 };
-function render(){
-  page=data.page;
+function renderInbox(){
   const pending=data.pending;
   document.title=(pending?'('+pending+') ':'')+originalTitle;
   const visibleNew=data.orders.filter(order=>order.status==='new').length;
-  $('#inbox').hidden=!pending || (page===1&&visibleNew===Math.min(pending,30));
-  $('#inbox span').textContent='Новые заказы ('+pending+') · Показать все';
+  $('#inbox').hidden=!pending || ($('#floorPanel').hidden&&page===1&&visibleNew===Math.min(pending,30));
+  $('#inbox span').textContent='Все новые заказы ('+pending+')';
+}
+function render(){
+  page=data.page;
+  renderInbox();
   $('#date').classList.toggle('unset',!$('#date').value);
   $('#today').setAttribute('aria-pressed',$('#date').value===data.today);
   $('#tomorrow').setAttribute('aria-pressed',$('#date').value===tomorrow());
@@ -167,7 +185,7 @@ function render(){
     button.innerHTML=`
       <span class="time">${o.time}<small>${visitDate(o.date)}</small></span>
       <span class="guest">${esc(o.name)}<small>${esc(o.phone)}</small></span>
-      <span class="type">${icon(o.kind)}<span>${visit?'Столик · '+o.guests+' чел.':'Самовывоз'}
+      <span class="type">${icon(o.kind)}<span>${visit?tableName(o)+' · '+o.guests+' чел.':'Самовывоз'}
         <small>${esc(visit?o.place:dishes)}</small></span></span>
       <span class="sum">${o.total?amount(o.total):'Без блюд'}</span>
       ${badge(o)}${icon('nextIcon')}`;
@@ -194,6 +212,7 @@ async function refresh(){
     $('#sync').classList.toggle('live',live);
     $('#error').textContent='';
     render();
+    if(!$('#floorPanel').hidden)loadPlan();
     if(incoming){
       notify('Получен новый заказ с сайта');
       chime();
@@ -201,6 +220,7 @@ async function refresh(){
   }catch(e){
     if(seq!==sequence)return;
     if(e.code===401){lock();return}
+    clearPlan('');
     $('#sync').classList.remove('live');
     $('#sync').textContent='Нет связи';
     $($('#login').hidden?'#error':'#loginError').textContent='Не удалось обновить заказы. Проверьте соединение.';
@@ -218,12 +238,143 @@ function toggleDate(value){
 }
 $('#today').onclick=()=>toggleDate(data.today);
 $('#tomorrow').onclick=()=>toggleDate(tomorrow());
-$('#inbox').onclick=()=>clearFilters('new');
+$('#inbox').onclick=()=>{showView(false);clearFilters('new')};
 $('#reset').onclick=()=>clearFilters('all');
 function clearFilters(key){
   $('#q').value=$('#date').value=$('#kind').value='';
   status=key;start();
   $('#tabs').scrollLeft=0;
+}
+function showView(onPlan){
+  $('#floorPanel').hidden=!onPlan;
+  $('#orderPanel').hidden=onPlan;
+  $('#showPlan').setAttribute('aria-pressed',onPlan);
+  $('#showOrders').setAttribute('aria-pressed',!onPlan);
+  $('#pageTitle').textContent=onPlan?'План посадки':'Заказы';
+  if(data)renderInbox();
+  if(onPlan&&data)loadPlan();
+  if(!onPlan)clearPlan('');
+}
+$('#showPlan').onclick=()=>showView(true);
+$('#showOrders').onclick=()=>showView(false);
+function locate(o){
+  dialog.close();
+  follow=false;
+  floorDay.value=o.date;
+  floorTime.value=o.time;
+  zone=seats[o.seat].zone;
+  chosen=o.seat;
+  showView(true);
+  $('#zones [aria-pressed=true]').focus({preventScroll:true});
+  $('.plan-controls').scrollIntoView({block:'start'});
+}
+function clearPlan(message){
+  floorSeq++;
+  floorData=null;
+  $('#floorLayout').hidden=true;
+  $('#planStatus').textContent=message;
+  for(const id of ['dayVisits','totals','currentTable','visitCount','period','available'])$('#'+id).replaceChildren();
+}
+function syncControls(){
+  const now=simferopol();
+  const closed=now.time<'10:00'||now.time>='23:00';
+  if(follow){
+    floorDay.value=now.time>='23:00'?simferopol(Date.now()+86400000).date:now.date;
+    floorTime.value=closed?slots[0]:slots.findLast(slot=>slot<=now.time);
+  }
+  $('#follow span').textContent=closed?'К открытию':'Сейчас';
+  $('#follow').setAttribute('aria-pressed',follow);
+  for(const button of $('#zones').children)button.setAttribute('aria-pressed',button.dataset.zone===zone);
+}
+$('#follow').onclick=()=>{follow=true;loadPlan()};
+floorDay.onchange=floorTime.onchange=()=>{follow=false;loadPlan()};
+for(const button of $('#zones').children)button.onclick=()=>{
+  zone=button.dataset.zone;
+  chosen='';
+  loadPlan();
+};
+async function loadPlan(){
+  syncControls();
+  const date=floorDay.value;
+  if(!date||!floorDay.validity.valid)return clearPlan('Выберите дату посадки.');
+  if(floorData?.date!==date)clearPlan('Загружаем план…');
+  else renderPlan();
+  // The day view has its own date and cannot be derived from one page of filtered orders.
+  const seq=++floorSeq;
+  try{
+    const {orders}=await api('seating','POST',{date});
+    if(seq!==floorSeq)return;
+    if(floorData&&floorData.orders.length===orders.length&&orders.every((o,i)=>
+      o.id===floorData.orders[i].id&&o.revision===floorData.orders[i].revision))return;
+    floorData={date,orders};
+    $('#planStatus').textContent='';
+    $('#floorLayout').hidden=false;
+    renderSchedule();
+    renderPlan();
+  }catch(e){
+    if(seq!==floorSeq)return;
+    if(e.code===401)return lock();
+    clearPlan('Не удалось загрузить план. Обновите данные.');
+  }
+}
+function renderPlan(){
+  const {date,orders}=floorData, time=floorTime.value;
+  $('#period').textContent=visitDate(date)+' · '+time+'–'+visitEnd(time);
+  if(floorData.time===time&&floorData.zone===zone&&floorData.chosen===chosen)return;
+  Object.assign(floorData,{zone,chosen,time});
+  const ids=Object.keys(seats).filter(id=>seats[id].zone===zone);
+  const states=Object.fromEntries(ids.map(id=>[id,'free']));
+  const active=orders.filter(o=>overlaps(o.time,time));
+  // Two consecutive visits can intersect the same requested window.
+  for(const o of active)if(states[o.seat]!=='confirmed')states[o.seat]=o.status;
+  const free=ids.filter(id=>states[id]==='free').length;
+  $('#available').textContent='Свободно '+free+' из '+ids.length;
+  plan??=seatingPlan($('#floorMap'),{admin:true,onSelect:id=>{
+    chosen=chosen===id?'':id;
+    renderPlan();
+  }});
+  plan.update({zone,selected:chosen,states});
+  const detail=$('#currentTable');
+  if(!chosen)return detail.replaceChildren();
+  const seat=seats[chosen];
+  detail.innerHTML='<strong>Столик '+seat.number+' · '+esc(seat.title)+'</strong>';
+  const matches=active.filter(o=>o.seat===chosen);
+  if(!matches.length)detail.insertAdjacentHTML('beforeend','<small>Свободен в выбранное время</small>');
+  for(const order of matches)detail.append(visitButton(order,true));
+}
+function visitButton(o,selected=false){
+  const button=document.createElement('button');
+  button.className='visit-summary';
+  const heading=selected?o.time+'–'+visitEnd(o.time):o.time+' · '+tableName(o);
+  button.innerHTML=`
+    <span><b>${heading}</b><small>${seats[o.seat].zone} · ${o.guests} чел.${o.chair?' · Детский стул':''}</small></span>
+    <span class="visit-amount">${o.total?amount(o.total):'Без блюд'}</span>
+    <span class="visit-name">${esc(o.name)}</span>${badge(o)}`;
+  button.onclick=()=>openOrder(o);
+  return button;
+}
+function renderSchedule(){
+  const {orders}=floorData;
+  const totals=field=>orders.reduce((sum,o)=>sum+o[field],0);
+  $('#visitCount').textContent=orders.length;
+  $('#totals').textContent='Гостей '+totals('guests')+' · Предзаказы на '+amount(totals('total'));
+  const target=$('#dayVisits');
+  if(!orders.length){
+    target.innerHTML='<div class="empty">'+icon('visit')+'<p>На эту дату нет активных броней.</p></div>';
+    return;
+  }
+  target.replaceChildren(...orders.map(o=>{
+    const row=document.createElement('div');
+    row.className='visit-row';
+    const pin=document.createElement('button');
+    pin.className='icon';
+    pin.title='Показать на плане · '+tableName(o)+' в '+o.time;
+    pin.setAttribute('aria-label',pin.title);
+    pin.innerHTML=icon('pin');
+    pin.onclick=()=>locate(o);
+    row.append(visitButton(o),pin);
+    return row;
+  }));
 }
 function openOrder(o){
   selection=o;
@@ -236,14 +387,16 @@ function openOrder(o){
       <div class="row"><h3>${esc(o.name)}</h3>${badge(o)}</div>
       <a href="tel:${o.phone}">${o.phone}</a>
     </section>
-    <section><strong>${icon(o.kind)} ${o.kind==='visit'?'Столик':'Самовывоз'} · ${day(o.date)} в ${o.time}</strong>
+    <section><strong>${icon(o.kind)} ${o.kind==='visit'?tableName(o):'Самовывоз'} · ${day(o.date)} в ${o.time}</strong>
       ${o.kind==='visit'?'<div>'+esc(o.place)+' · Гостей '+o.guests+(o.chair?' · Детский стул':'')+'</div>':''}
+      ${o.kind==='visit'&&['new','confirmed'].includes(o.status)?'<button id="locate">'+icon('pin')+'Показать на плане</button>':''}
       ${o.note?'<div><small>Пожелания</small>'+esc(o.note)+'</div>':''}
     </section>
     <section>${o.food.length?o.food.map(i=>`
       <div class="row"><span>${esc(i.name)} × ${i.count}
       ${i.additions?'<small>+ '+esc(i.additions)+'</small>':''}</span><b>${amount(i.count*i.price)}</b></div>`).join('')+
       '<div class="row"><strong>Итого</strong><b>'+amount(o.total)+'</b></div>':'Без предзаказа'}</section>`;
+  if($('#locate'))$('#locate').onclick=()=>locate(o);
   dialog.showModal();
   dialog.scrollTop=0;
 }
@@ -253,6 +406,7 @@ $('#change').onsubmit=async e=>{
   e.preventDefault();
   const selected=selection;
   $('#save').disabled=$('#hide').disabled=$('#status').disabled=true;
+  if($('#locate'))$('#locate').disabled=true;
   try{
     await api('orders/'+selected.id,'PATCH',{status:$('#status').value,revision:selected.revision});
     dialog.close();
@@ -260,10 +414,14 @@ $('#change').onsubmit=async e=>{
     await refresh();
   }catch(e){
     if(e.code===401)return lock();
-    $('#saveError').textContent=e.code===409?'Заявка уже изменена. Откройте её снова.':'Не удалось сохранить статус. Повторите попытку.';
+    $('#saveError').textContent=e.reason==='seat_busy'?'На это время уже есть другая бронь за этим столиком.':
+      e.code===409?'Заявка уже изменена. Откройте её снова.':'Не удалось сохранить статус. Повторите попытку.';
     $('#save').disabled=false;
     if(e.code===409)refresh();
-  }finally{$('#hide').disabled=$('#status').disabled=false}
+  }finally{
+    $('#hide').disabled=$('#status').disabled=false;
+    if($('#locate'))$('#locate').disabled=false;
+  }
 };
 dialog.oncancel=e=>{if($('#hide').disabled)e.preventDefault()};
 function poll(){

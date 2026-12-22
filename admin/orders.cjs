@@ -1,6 +1,6 @@
 'use strict';
 const {menuData,extras}=require('../menu.js');
-const {seats,hours,simferopol}=require('../booking.js');
+const {seats,hours,simferopol,overlaps}=require('../booking.js');
 
 const menu=new Map();
 let group;
@@ -36,14 +36,20 @@ function line(item){
   check(price===item.price && Number.isInteger(count) && count>0 && count<=99);
   return {key,name,additions:toppings.map(t=>t[0]).join(', '),price,count};
 }
+function validDate(date){
+  return typeof date==='string' && /^\d{4}-\d\d-\d\d$/.test(date) &&
+    !isNaN(Date.parse(date)) && new Date(date).toISOString().slice(0,10)===date;
+}
+function validSlot(date,time,now=Date.now()){
+  return validDate(date) && hours(date,now).includes(time);
+}
 function validate(data,now=Date.now()){
   check(data && data.consent===true && typeof data.id==='string' && /^[0-9A-F]{14}$/.test(data.id));
   const {id,kind,date,time,seat,chair,guests}=data;
   check(kind==='visit'||kind==='takeaway');
   const name=clean(data.name,60), phone=clean(data.phone,16), note=clean(data.note,350);
   check(name && /^\+?\d{10,15}$/.test(phone));
-  check(typeof date==='string' && /^\d{4}-\d\d-\d\d$/.test(date) && !isNaN(Date.parse(date)) &&
-    new Date(date).toISOString().slice(0,10)===date && hours(date,now).includes(time));
+  check(validSlot(date,time,now));
   check(Array.isArray(data.food) && data.food.length<=250);
   if(kind==='visit'){
     check(typeof seat==='string' && Object.hasOwn(seats,seat) && typeof chair==='boolean' &&
@@ -58,6 +64,10 @@ function validate(data,now=Date.now()){
 }
 
 const states=['new','confirmed','done','cancelled'];
+const activeVisits="status IN ('new','confirmed') AND json_extract(details,'$.kind')='visit'";
+function unpack({details,status,created,revision}){
+  return {...JSON.parse(details),status,created,revision};
+}
 function orders(db){
   db.function('matches',(id,name,phone,q)=>{
     const digits=q.replace(/\D/g,'');
@@ -73,27 +83,73 @@ function orders(db){
     );
     CREATE INDEX IF NOT EXISTS by_time ON orders(created DESC);
     CREATE INDEX IF NOT EXISTS by_status ON orders(status,created DESC);
+    CREATE INDEX IF NOT EXISTS active_visits ON orders(
+      json_extract(details,'$.date'),json_extract(details,'$.time')
+    ) WHERE ${activeVisits};
   `);
   const inbox=db.prepare("SELECT count(*) AS pending, max(rowid) AS latest FROM orders WHERE status='new'");
-  const existing=db.prepare('SELECT created, details FROM orders WHERE id=?');
+  const existing=db.prepare('SELECT created, details, revision FROM orders WHERE id=?');
   const insert=db.prepare('INSERT INTO orders(id,created,details) VALUES(?,?,?)');
   const update=db.prepare('UPDATE orders SET status=?,revision=revision+1 WHERE id=? AND revision=?');
+  const onDate=`FROM orders WHERE ${activeVisits} AND json_extract(details,'$.date')=?`;
+  const schedule=db.prepare(`SELECT * ${onDate} ORDER BY json_extract(details,'$.time'), created, rowid`);
+  const occupied=db.prepare(`SELECT json_extract(details,'$.seat') AS seat,
+    json_extract(details,'$.time') AS time ${onDate} AND id<>?`);
+  function busySeats(date,time,exclude=''){
+    const busy=new Set();
+    for(const visit of occupied.all(date,exclude)){
+      if(overlaps(time,visit.time))busy.add(visit.seat);
+    }
+    return busy;
+  }
+  function conflicts(order){
+    return order.kind==='visit' && busySeats(order.date,order.time,order.id).has(order.seat);
+  }
+  // Acquire the SQLite writer lock before checking availability, including
+  // when staff reopen a cancelled order. Never hold it across network I/O.
+  function write(operation){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      const result=operation();
+      db.exec('COMMIT');
+      return result;
+    }catch(error){
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
   return {
+    availability(date,time){
+      return {busy:[...busySeats(date,time)].sort()};
+    },
+    seating(date){
+      return {orders:schedule.all(date).map(unpack)};
+    },
     submit(body){
-      const old=typeof body?.id==='string' && existing.get(body.id);
-      // A retry can arrive after the selected slot has started. Validate it
-      // at the original acceptance time and only acknowledge identical details.
-      let order;
-      const created=old?.created??Date.now();
-      try{order=validate(body,created)}catch{return 422}
-      const details=JSON.stringify(order);
-      if(old)return old.details===details ? 200 : 409;
-      insert.run(order.id,created,details);
-      return 201;
+      return write(()=>{
+        const old=typeof body?.id==='string' && existing.get(body.id);
+        // A retry can arrive after the slot started or a table was renamed.
+        // Compare at the original acceptance time with the stored display label.
+        let order;
+        const created=old?.created??Date.now();
+        try{order=validate(body,created)}catch{return 422}
+        if(old){
+          order.place=JSON.parse(old.details).place;
+          return old.details===JSON.stringify(order) ? 200 : 409;
+        }
+        if(conflicts(order))return 'seat_busy';
+        insert.run(order.id,created,JSON.stringify(order));
+        return 201;
+      });
     },
     change(id,{status,revision}){
       if(!states.includes(status)||!Number.isSafeInteger(revision))return 422;
-      return update.run(status,id,revision).changes ? 200 : 409;
+      return write(()=>{
+        const old=existing.get(id);
+        if(old?.revision!==revision)return 409;
+        if((status==='new'||status==='confirmed') && conflicts(JSON.parse(old.details)))return 'seat_busy';
+        return update.run(status,id,revision).changes ? 200 : 409;
+      });
     },
     list(params){
       const filters=[], args=[];
@@ -117,9 +173,8 @@ function orders(db){
       const rows=db.prepare('SELECT * FROM orders'+where()+' ORDER BY created DESC,rowid DESC LIMIT ? OFFSET ?')
         .all(...args,size,(page-1)*size);
       const {pending,latest}=inbox.get();
-      return {counts,page,pages,pending,latest,today:simferopol().date,orders:rows.map(({details,status,created,revision})=>
-        ({...JSON.parse(details),status,created,revision}))};
+      return {counts,page,pages,pending,latest,today:simferopol().date,orders:rows.map(unpack)};
     }
   };
 }
-module.exports={orders,validate};
+module.exports={orders,validate,validDate,validSlot};
